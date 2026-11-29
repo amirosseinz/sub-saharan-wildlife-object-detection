@@ -34,6 +34,12 @@ python -m unittest test_audit_split -v
 
 Pixel identity includes image dimensions and the decoded RGBA grid, preserving transparency. The report records the pixel hash format, Pillow version and any pixel hashes shared across splits. A byte-distinct duplicate PNG fixture fails the pixel audit while two different pixel grids pass. Multi-frame and unreadable files fail with exit code 2; detected split overlap returns 1; a clean audit returns 0.
 
+Add `--show-rows` to locate each reported overlap in the manifest. The `overlap_rows` section maps each overlapping group or hash to line numbers by split. Line numbers start at 1, count the header, and refer to the last physical line of any multiline CSV record. Only overlapping entries appear in this section, and image paths stay out of the report. The exit codes are unchanged.
+
+```bash
+python audit_split.py image_manifest.csv --decoded-pixels --show-rows
+```
+
 This check detects exact decoded-pixel matches. Resized, rotated, augmented or lossy-recompressed copies require a similarity check or a shared acquisition group. Tests use generated fixtures. The original camera-trap dataset is still required to assess leakage in the historical experiment.
 
 The [companion serving demo](https://github.com/amirosseinz/object-detection-comparison) uses a separate label map. The pre-processing notebook lists eland as the third species and the serving demo maps class 3 to lion. Treat the historical training AP and serving timings as separate experiments.

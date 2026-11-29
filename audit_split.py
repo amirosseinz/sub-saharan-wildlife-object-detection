@@ -22,9 +22,13 @@ def pixel_digest(path):
             return digest.hexdigest()
 
 
-def audit(manifest, decoded_pixels=False):
-    by_group, by_digest = defaultdict(set), defaultdict(set)
-    by_pixels = defaultdict(set)
+def audit(manifest, decoded_pixels=False, *, show_rows=False):
+    indexes = {
+        "cross_split_groups": defaultdict(dict),
+        "cross_split_image_hashes": defaultdict(dict),
+    }
+    if decoded_pixels:
+        indexes["cross_split_pixel_hashes"] = defaultdict(dict)
     counts = Counter()
     seen = set()
     with manifest.open(encoding="utf-8", newline="") as file:
@@ -42,23 +46,29 @@ def audit(manifest, decoded_pixels=False):
             with path.open("rb") as image:
                 digest = hashlib.file_digest(image, "sha256").hexdigest()
             counts[split] += 1
-            by_digest[digest].add(split)
-            by_group[group].add(split)
+            keys = {"cross_split_groups": group, "cross_split_image_hashes": digest}
             if decoded_pixels:
-                by_pixels[pixel_digest(path)].add(split)
+                keys["cross_split_pixel_hashes"] = pixel_digest(path)
+            for category, key in keys.items():
+                lines = indexes[category][key].setdefault(split, [])
+                if show_rows:
+                    lines.append(reader.line_num)
     if not counts["train"] or not counts["test"]:
         raise ValueError("Both train and test must contain images.")
-    report = {
-        "rows_by_split": dict(counts),
-        "cross_split_groups": {k: sorted(v) for k, v in by_group.items() if len(v) > 1},
-        "cross_split_image_hashes": {k: sorted(v) for k, v in by_digest.items() if len(v) > 1},
+    report = {"rows_by_split": dict(counts)}
+    overlaps = {
+        category: {key: splits for key, splits in index.items() if len(splits) > 1}
+        for category, index in indexes.items()
     }
+    for category, matches in overlaps.items():
+        report[category] = {key: sorted(splits) for key, splits in matches.items()}
+    if show_rows:
+        report["overlap_rows"] = overlaps
     if decoded_pixels:
         from PIL import __version__
 
         report["pixel_hash_format"] = "dimensions-and-RGBA-v1"
         report["pillow_version"] = __version__
-        report["cross_split_pixel_hashes"] = {k: sorted(v) for k, v in by_pixels.items() if len(v) > 1}
     return report
 
 
@@ -66,9 +76,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--decoded-pixels", action="store_true", help="Also check decoded image pixels (requires Pillow)")
+    parser.add_argument("--show-rows", action="store_true", help="Include manifest line numbers for overlaps")
     args = parser.parse_args()
     try:
-        result = audit(args.manifest, decoded_pixels=args.decoded_pixels)
+        result = audit(args.manifest, decoded_pixels=args.decoded_pixels, show_rows=args.show_rows)
     except (OSError, ValueError, ImportError) as error:
         parser.exit(2, f"Audit failed: {error}\n")
     print(json.dumps(result, indent=2, sort_keys=True))

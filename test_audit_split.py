@@ -1,4 +1,5 @@
 import csv
+import json
 import subprocess
 import sys
 import unittest
@@ -76,6 +77,31 @@ class SplitAuditTests(unittest.TestCase):
         self.assertEqual(result["cross_split_groups"], {"a": ["test", "train"]})
         self.assertEqual(len(result["cross_split_image_hashes"]), 1)
         self.assertEqual(len(result["cross_split_pixel_hashes"]), 1)
+
+    def test_cli_locates_group_byte_and_pixel_overlaps_without_listing_paths(self):
+        self.images()
+        (self.root / "copy.png").write_bytes((self.root / "first.png").read_bytes())
+        with Image.new("RGB", (4, 5), "blue") as image:
+            image.save(self.root / "unrelated.png")
+        self.write_manifest([
+            ("first.png", "train", "shared"),
+            ("unrelated.png", "validation", "unrelated"),
+            ("copy.png", "test", "shared"),
+            ("second.png", "test", "other-camera"),
+        ])
+        command = [sys.executable, str(Path(__file__).with_name("audit_split.py")),
+                   str(self.manifest), "--decoded-pixels"]
+        result = subprocess.run([*command, "--show-rows"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        matches = report.pop("overlap_rows")
+        self.assertEqual(matches["cross_split_groups"], {"shared": {"train": [2], "test": [4]}})
+        self.assertEqual(list(matches["cross_split_image_hashes"].values()), [{"train": [2], "test": [4]}])
+        self.assertEqual(list(matches["cross_split_pixel_hashes"].values()), [{"train": [2], "test": [4, 5]}])
+        self.assertNotIn(".png", result.stdout)
+        baseline = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(baseline.returncode, 1, baseline.stderr)
+        self.assertEqual(json.loads(baseline.stdout), report)
 
     def test_cli_exit_codes_for_clean_leaking_and_corrupt_images(self):
         command = [sys.executable, str(Path(__file__).with_name("audit_split.py")),
