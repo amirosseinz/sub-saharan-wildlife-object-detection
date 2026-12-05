@@ -22,7 +22,7 @@ def pixel_digest(path):
             return digest.hexdigest()
 
 
-def audit(manifest, decoded_pixels=False, *, show_rows=False):
+def audit(manifest, decoded_pixels=False, *, show_rows=False, fingerprint=False):
     indexes = {
         "cross_split_groups": defaultdict(dict),
         "cross_split_image_hashes": defaultdict(dict),
@@ -31,6 +31,7 @@ def audit(manifest, decoded_pixels=False, *, show_rows=False):
         indexes["cross_split_pixel_hashes"] = defaultdict(dict)
     counts = Counter()
     seen = set()
+    assignments = []
     with manifest.open(encoding="utf-8", newline="") as file:
         reader = csv.DictReader(file)
         if not {"path", "split", "group"}.issubset(reader.fieldnames or ()):
@@ -45,6 +46,8 @@ def audit(manifest, decoded_pixels=False, *, show_rows=False):
             seen.add((path, split))
             with path.open("rb") as image:
                 digest = hashlib.file_digest(image, "sha256").hexdigest()
+            if fingerprint:
+                assignments.append((split, group, digest))
             counts[split] += 1
             keys = {"cross_split_groups": group, "cross_split_image_hashes": digest}
             if decoded_pixels:
@@ -64,6 +67,13 @@ def audit(manifest, decoded_pixels=False, *, show_rows=False):
         report[category] = {key: sorted(splits) for key, splits in matches.items()}
     if show_rows:
         report["overlap_rows"] = overlaps
+    if fingerprint:
+        version = "split-group-file-sha256-v1"
+        canonical = json.dumps([version, sorted(assignments)], ensure_ascii=True, separators=(",", ":"))
+        report["dataset_fingerprint"] = {
+            "format": version,
+            "sha256": hashlib.sha256(canonical.encode("ascii")).hexdigest(),
+        }
     if decoded_pixels:
         from PIL import __version__
 
@@ -77,9 +87,12 @@ def main():
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--decoded-pixels", action="store_true", help="Also check decoded image pixels (requires Pillow)")
     parser.add_argument("--show-rows", action="store_true", help="Include manifest line numbers for overlaps")
+    parser.add_argument("--fingerprint", action="store_true",
+                        help="Hash the dataset's image bytes, split assignments and acquisition groups")
     args = parser.parse_args()
     try:
-        result = audit(args.manifest, decoded_pixels=args.decoded_pixels, show_rows=args.show_rows)
+        result = audit(args.manifest, decoded_pixels=args.decoded_pixels, show_rows=args.show_rows,
+                       fingerprint=args.fingerprint)
     except (OSError, ValueError, ImportError) as error:
         parser.exit(2, f"Audit failed: {error}\n")
     print(json.dumps(result, indent=2, sort_keys=True))

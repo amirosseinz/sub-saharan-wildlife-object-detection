@@ -42,4 +42,12 @@ python audit_split.py image_manifest.csv --decoded-pixels --show-rows
 
 This check detects exact decoded-pixel matches. Resized, rotated, augmented or lossy-recompressed copies require a similarity check or a shared acquisition group. Tests use generated fixtures. The original camera-trap dataset is still required to assess leakage in the historical experiment.
 
+Record an input fingerprint alongside a fresh evaluation:
+
+```bash
+python audit_split.py image_manifest.csv --fingerprint
+```
+
+The fingerprint hashes the sorted list of split names, acquisition group IDs and original file SHA-256 hashes. It stays the same when paths change or rows are reordered, and changes when file bytes, assignments or row multiplicities change. The report adds one versioned digest without listing individual paths or group IDs for this check. It fingerprints the audited inputs. Keep separate provenance for annotation files, preprocessing settings and the actual training run.
+
 The [companion serving demo](https://github.com/amirosseinz/object-detection-comparison) uses a separate label map. The pre-processing notebook lists eland as the third species and the serving demo maps class 3 to lion. Treat the historical training AP and serving timings as separate experiments.

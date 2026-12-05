@@ -117,6 +117,42 @@ class SplitAuditTests(unittest.TestCase):
         self.assertEqual(invalid.returncode, 2)
         self.assertEqual(invalid.stdout, "")
 
+    def test_fingerprint_tracks_content_assignments_and_multiplicity(self):
+        self.images("blue")
+        train = ("first.png", "train", "camera-a")
+        test = ("second.png", "test", "camera-b")
+        command = [sys.executable, str(Path(__file__).with_name("audit_split.py")),
+                   str(self.manifest), "--fingerprint"]
+        result = subprocess.run(command, capture_output=True, text=True, check=True)
+        report = json.loads(result.stdout)
+        original = report.pop("dataset_fingerprint")
+        self.assertEqual(report, audit(self.manifest))
+        self.assertEqual(original["format"], "split-group-file-sha256-v1")
+        self.assertRegex(original["sha256"], r"^[a-f0-9]{64}$")
+        self.assertNotIn("first.png", result.stdout)
+        self.assertNotIn("camera-a", result.stdout)
+
+        (self.root / "first.png").rename(self.root / "moved.png")
+        train = ("moved.png", "train", "camera-a")
+        self.write_manifest([test, train])
+        self.assertEqual(audit(self.manifest, fingerprint=True)["dataset_fingerprint"], original)
+
+        (self.root / "copy.png").write_bytes((self.root / "moved.png").read_bytes())
+        changes = [
+            [test, ("moved.png", "train", "camera-c")],
+            [("second.png", "train", "camera-b"), ("moved.png", "test", "camera-a")],
+            [test, train, ("copy.png", "train", "camera-a")],
+        ]
+        for rows in changes:
+            with self.subTest(rows=rows):
+                self.write_manifest(rows)
+                self.assertNotEqual(audit(self.manifest, fingerprint=True)["dataset_fingerprint"], original)
+
+        self.write_manifest([test, train])
+        with Image.new("RGB", (4, 5), "green") as image:
+            image.save(self.root / "moved.png")
+        self.assertNotEqual(audit(self.manifest, fingerprint=True)["dataset_fingerprint"], original)
+
     def test_multiframe_input_is_rejected(self):
         with Image.new("RGB", (3, 3), "red") as first, Image.new("RGB", (3, 3), "blue") as second:
             first.save(self.root / "animated.gif", save_all=True, append_images=[second])
