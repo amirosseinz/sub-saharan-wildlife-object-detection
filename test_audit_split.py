@@ -153,6 +153,44 @@ class SplitAuditTests(unittest.TestCase):
             image.save(self.root / "moved.png")
         self.assertNotEqual(audit(self.manifest, fingerprint=True)["dataset_fingerprint"], original)
 
+    def test_annotation_fingerprint_binds_each_label_file_to_its_image(self):
+        self.images("blue")
+        (self.root / "first.xml").write_text("<annotation><object/></annotation>", encoding="utf-8")
+        (self.root / "second.xml").write_text("<annotation/>", encoding="utf-8")
+
+        def manifest(first, second):
+            with self.manifest.open("w", newline="", encoding="utf-8") as file:
+                writer = csv.writer(file)
+                writer.writerow(["path", "split", "group", "annotation"])
+                writer.writerows([
+                    ("first.png", "train", "a", first),
+                    ("second.png", "test", "b", second),
+                ])
+
+        manifest("first.xml", "second.xml")
+        command = [sys.executable, str(Path(__file__).with_name("audit_split.py")),
+                   str(self.manifest), "--fingerprint", "--include-annotations"]
+        output = subprocess.run(command, capture_output=True, text=True, check=True)
+        original = json.loads(output.stdout)["dataset_fingerprint"]
+        self.assertEqual(original["format"], "split-group-file-annotation-sha256-v1")
+        self.assertNotIn("first.xml", output.stdout)
+        images_only = audit(self.manifest, fingerprint=True)["dataset_fingerprint"]
+
+        manifest("second.xml", "first.xml")
+        swapped = audit(self.manifest, fingerprint=True, include_annotations=True)["dataset_fingerprint"]
+        self.assertNotEqual(swapped, original)
+        self.assertEqual(audit(self.manifest, fingerprint=True)["dataset_fingerprint"], images_only)
+
+        manifest("first.xml", "second.xml")
+        (self.root / "first.xml").write_text("<annotation><changed/></annotation>", encoding="utf-8")
+        edited = audit(self.manifest, fingerprint=True, include_annotations=True)["dataset_fingerprint"]
+        self.assertNotEqual(edited, original)
+        (self.root / "second.xml").unlink()
+        failed = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(failed.returncode, 2)
+        self.assertIn("Cannot read annotation at row 3", failed.stderr)
+        self.assertEqual(failed.stdout, "")
+
     def test_multiframe_input_is_rejected(self):
         with Image.new("RGB", (3, 3), "red") as first, Image.new("RGB", (3, 3), "blue") as second:
             first.save(self.root / "animated.gif", save_all=True, append_images=[second])

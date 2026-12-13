@@ -22,7 +22,9 @@ def pixel_digest(path):
             return digest.hexdigest()
 
 
-def audit(manifest, decoded_pixels=False, *, show_rows=False, fingerprint=False):
+def audit(manifest, decoded_pixels=False, *, show_rows=False, fingerprint=False, include_annotations=False):
+    if include_annotations and not fingerprint:
+        raise ValueError("Annotation fingerprints require --fingerprint.")
     indexes = {
         "cross_split_groups": defaultdict(dict),
         "cross_split_image_hashes": defaultdict(dict),
@@ -36,6 +38,8 @@ def audit(manifest, decoded_pixels=False, *, show_rows=False, fingerprint=False)
         reader = csv.DictReader(file)
         if not {"path", "split", "group"}.issubset(reader.fieldnames or ()):
             raise ValueError("Manifest requires path, split and group columns.")
+        if include_annotations and "annotation" not in reader.fieldnames:
+            raise ValueError("Annotation fingerprints require an annotation column.")
         for row in reader:
             image_path, split, group = ((row[key] or "").strip() for key in ("path", "split", "group"))
             if split not in SPLITS or not group or not image_path:
@@ -47,7 +51,17 @@ def audit(manifest, decoded_pixels=False, *, show_rows=False, fingerprint=False)
             with path.open("rb") as image:
                 digest = hashlib.file_digest(image, "sha256").hexdigest()
             if fingerprint:
-                assignments.append((split, group, digest))
+                assignment = (split, group, digest)
+                if include_annotations:
+                    annotation_path = (row["annotation"] or "").strip()
+                    if not annotation_path:
+                        raise ValueError(f"Missing annotation path at row {reader.line_num}")
+                    try:
+                        with (manifest.parent / annotation_path).open("rb") as annotation:
+                            assignment += (hashlib.file_digest(annotation, "sha256").hexdigest(),)
+                    except OSError as error:
+                        raise ValueError(f"Cannot read annotation at row {reader.line_num}") from error
+                assignments.append(assignment)
             counts[split] += 1
             keys = {"cross_split_groups": group, "cross_split_image_hashes": digest}
             if decoded_pixels:
@@ -68,7 +82,8 @@ def audit(manifest, decoded_pixels=False, *, show_rows=False, fingerprint=False)
     if show_rows:
         report["overlap_rows"] = overlaps
     if fingerprint:
-        version = "split-group-file-sha256-v1"
+        version = ("split-group-file-annotation-sha256-v1" if include_annotations
+                   else "split-group-file-sha256-v1")
         canonical = json.dumps([version, sorted(assignments)], ensure_ascii=True, separators=(",", ":"))
         report["dataset_fingerprint"] = {
             "format": version,
@@ -89,10 +104,12 @@ def main():
     parser.add_argument("--show-rows", action="store_true", help="Include manifest line numbers for overlaps")
     parser.add_argument("--fingerprint", action="store_true",
                         help="Hash the dataset's image bytes, split assignments and acquisition groups")
+    parser.add_argument("--include-annotations", action="store_true",
+                        help="Include bytes from the manifest's annotation column in the fingerprint")
     args = parser.parse_args()
     try:
         result = audit(args.manifest, decoded_pixels=args.decoded_pixels, show_rows=args.show_rows,
-                       fingerprint=args.fingerprint)
+                       fingerprint=args.fingerprint, include_annotations=args.include_annotations)
     except (OSError, ValueError, ImportError) as error:
         parser.exit(2, f"Audit failed: {error}\n")
     print(json.dumps(result, indent=2, sort_keys=True))
