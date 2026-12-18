@@ -197,6 +197,81 @@ class SplitAuditTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "single-frame"):
             pixel_digest(self.root / "animated.gif")
 
+    def test_cli_verifies_recorded_fingerprint_after_relocation(self):
+        self.images("blue")
+        reference = self.root / "reference.json"
+        reference.write_text(json.dumps(audit(self.manifest, fingerprint=True)), encoding="utf-8")
+        (self.root / "first.png").rename(self.root / "relocated.png")
+        self.write_manifest([("second.png", "test", "camera-b"),
+                             ("relocated.png", "train", "camera-a")])
+        command = [sys.executable, str(Path(__file__).with_name("audit_split.py")),
+                   str(self.manifest), "--verify-fingerprint", str(reference)]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), json.loads(reference.read_text(encoding="utf-8")))
+
+        self.write_manifest([("second.png", "test", "camera-a"),
+                             ("relocated.png", "train", "camera-a")])
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("fingerprint differs", result.stderr)
+        self.assertEqual(json.loads(result.stdout)["cross_split_groups"], {"camera-a": ["test", "train"]})
+        # A fingerprint match still reports overlap if the recorded split leaked.
+        reference.write_text(result.stdout, encoding="utf-8")
+        matching_overlap = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(matching_overlap.returncode, 1, matching_overlap.stderr)
+
+    def test_cli_verification_uses_reference_annotation_format(self):
+        self.images("blue")
+        (self.root / "first.xml").write_text("<annotation/>", encoding="utf-8")
+        (self.root / "second.xml").write_text("<annotation><object/></annotation>", encoding="utf-8")
+        with self.manifest.open("w", newline="", encoding="utf-8") as file:
+            writer = csv.writer(file)
+            writer.writerow(["path", "split", "group", "annotation"])
+            writer.writerows([("first.png", "train", "a", "first.xml"),
+                              ("second.png", "test", "b", "second.xml")])
+        reference = self.root / "reference.json"
+        report = audit(self.manifest, fingerprint=True, include_annotations=True)
+        reference.write_text(json.dumps(report), encoding="utf-8")
+        command = [sys.executable, str(Path(__file__).with_name("audit_split.py")),
+                   str(self.manifest), "--verify-fingerprint", str(reference)]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), report)
+
+        (self.root / "first.xml").write_text("<annotation><changed/></annotation>", encoding="utf-8")
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertNotEqual(json.loads(result.stdout)["dataset_fingerprint"], report["dataset_fingerprint"])
+        (self.root / "first.xml").unlink()
+        failed = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        self.assertIn("Cannot read annotation at row 2", failed.stderr)
+
+    def test_cli_verification_rejects_invalid_references_and_conflicting_flags(self):
+        self.images("blue")
+        reference = self.root / "reference.json"
+        command = [sys.executable, str(Path(__file__).with_name("audit_split.py")),
+                   str(self.manifest), "--verify-fingerprint", str(reference)]
+        fingerprint = audit(self.manifest, fingerprint=True)["dataset_fingerprint"]
+        cases = [
+            ("{", [], "Invalid fingerprint reference"),
+            ("[]", [], "Invalid fingerprint reference"),
+            (json.dumps({"dataset_fingerprint": {"format": "unknown", "sha256": "a" * 64}}),
+             [], "Unsupported dataset fingerprint format"),
+            (json.dumps({"dataset_fingerprint": dict(fingerprint, sha256="invalid")}),
+             [], "Invalid dataset fingerprint SHA-256"),
+            (json.dumps({"dataset_fingerprint": fingerprint}),
+             ["--include-annotations"], "Reference fingerprint excludes annotations"),
+        ]
+        for contents, extra_flags, error in cases:
+            with self.subTest(error=error):
+                reference.write_text(contents, encoding="utf-8")
+                result = subprocess.run([*command, *extra_flags], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(result.stdout, "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -58,4 +58,13 @@ python audit_split.py image_manifest.csv --fingerprint --include-annotations
 
 The separate `split-group-file-annotation-sha256-v1` format also hashes each annotation file's bytes. A missing or unreadable annotation gives exit code 2. Compare digests only within the same format. This records annotation identity without interpreting class labels or boxes. Keep separate provenance for preprocessing settings and the actual training run.
 
+Save the fingerprint report with the experiment and verify it before repeating the evaluation:
+
+```bash
+python audit_split.py image_manifest.csv --fingerprint --include-annotations > dataset-audit.json
+python audit_split.py image_manifest.csv --verify-fingerprint dataset-audit.json
+```
+
+Verification uses the saved report's image-only or annotation-aware format. It prints the current audit as JSON. A matching fingerprint returns 0 for a clean split or 1 if the audit finds overlaps. An unreadable input or invalid reference returns 2. A fingerprint mismatch returns 3 and takes precedence over overlap status. The current JSON still contains any detected overlaps.
+
 The [companion serving demo](https://github.com/amirosseinz/object-detection-comparison) uses a separate label map. The pre-processing notebook lists eland as the third species and the serving demo maps class 3 to lion. Treat the historical training AP and serving timings as separate experiments.

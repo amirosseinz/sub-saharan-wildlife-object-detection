@@ -3,10 +3,14 @@ import argparse
 import csv
 import hashlib
 import json
+import re
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
 SPLITS = {"train", "validation", "test"}
+IMAGE_FINGERPRINT_FORMAT = "split-group-file-sha256-v1"
+ANNOTATION_FINGERPRINT_FORMAT = "split-group-file-annotation-sha256-v1"
 
 
 def pixel_digest(path):
@@ -82,8 +86,7 @@ def audit(manifest, decoded_pixels=False, *, show_rows=False, fingerprint=False,
     if show_rows:
         report["overlap_rows"] = overlaps
     if fingerprint:
-        version = ("split-group-file-annotation-sha256-v1" if include_annotations
-                   else "split-group-file-sha256-v1")
+        version = ANNOTATION_FINGERPRINT_FORMAT if include_annotations else IMAGE_FINGERPRINT_FORMAT
         canonical = json.dumps([version, sorted(assignments)], ensure_ascii=True, separators=(",", ":"))
         report["dataset_fingerprint"] = {
             "format": version,
@@ -97,6 +100,24 @@ def audit(manifest, decoded_pixels=False, *, show_rows=False, fingerprint=False,
     return report
 
 
+def read_reference_fingerprint(path):
+    """Read a supported fingerprint from a saved audit report."""
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        raise ValueError("Invalid fingerprint reference. Expected an audit JSON report.") from None
+    fingerprint = report.get("dataset_fingerprint") if isinstance(report, dict) else None
+    if not isinstance(fingerprint, dict):
+        raise ValueError("Invalid fingerprint reference. Expected a dataset_fingerprint object.")
+    version = fingerprint.get("format")
+    if version not in (IMAGE_FINGERPRINT_FORMAT, ANNOTATION_FINGERPRINT_FORMAT):
+        raise ValueError("Unsupported dataset fingerprint format.")
+    digest = fingerprint.get("sha256")
+    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise ValueError("Invalid dataset fingerprint SHA-256.")
+    return {"format": version, "sha256": digest}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
@@ -106,13 +127,26 @@ def main():
                         help="Hash the dataset's image bytes, split assignments and acquisition groups")
     parser.add_argument("--include-annotations", action="store_true",
                         help="Include bytes from the manifest's annotation column in the fingerprint")
+    parser.add_argument("--verify-fingerprint", metavar="REPORT", type=Path,
+                        help="Compare the current dataset fingerprint with a saved JSON audit report")
     args = parser.parse_args()
     try:
+        expected = None
+        include_annotations = args.include_annotations
+        if args.verify_fingerprint is not None:
+            expected = read_reference_fingerprint(args.verify_fingerprint)
+            include_annotations = expected["format"] == ANNOTATION_FINGERPRINT_FORMAT
+            if args.include_annotations and not include_annotations:
+                raise ValueError("Reference fingerprint excludes annotations.")
         result = audit(args.manifest, decoded_pixels=args.decoded_pixels, show_rows=args.show_rows,
-                       fingerprint=args.fingerprint, include_annotations=args.include_annotations)
+                       fingerprint=args.fingerprint or expected is not None,
+                       include_annotations=include_annotations)
     except (OSError, ValueError, ImportError) as error:
         parser.exit(2, f"Audit failed: {error}\n")
     print(json.dumps(result, indent=2, sort_keys=True))
+    if expected is not None and result["dataset_fingerprint"] != expected:
+        print("Dataset fingerprint differs from the reference report.", file=sys.stderr)
+        return 3
     return int(bool(result["cross_split_groups"] or result["cross_split_image_hashes"]
                     or result.get("cross_split_pixel_hashes")))
 
