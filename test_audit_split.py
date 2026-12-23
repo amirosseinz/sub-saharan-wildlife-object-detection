@@ -191,6 +191,35 @@ class SplitAuditTests(unittest.TestCase):
         self.assertIn("Cannot read annotation at row 3", failed.stderr)
         self.assertEqual(failed.stdout, "")
 
+    def test_cli_rejects_ambiguous_manifest_columns_and_rows(self):
+        self.images("blue")
+        command = [sys.executable, str(Path(__file__).with_name("audit_split.py")),
+                   str(self.manifest), "--fingerprint"]
+        cases = (
+            ("path,split,group,group\nfirst.png,train,a,b\nsecond.png,test,a,c\n",
+             "duplicate column names"),
+            ("path,split,group\nfirst.png,train,a,extra\nsecond.png,test,b\n",
+             "row 2 has 4 fields, expected 3"),
+            ("path,split,group,note\nfirst.png,train,a\nsecond.png,test,b,other\n",
+             "row 2 has 3 fields, expected 4"),
+            ('path,split,group\nfirst.png,train,"a"x\nsecond.png,test,b\n',
+             "Malformed manifest CSV at line 2"),
+        )
+        for manifest, error in cases:
+            with self.subTest(error=error):
+                self.manifest.write_text(manifest, encoding="utf-8")
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_manifest_allows_extra_columns_with_quoted_multiline_values(self):
+        self.images("blue")
+        self.manifest.write_bytes(b'path,split,group,note\r\nfirst.png,train,shared,"comma,\r\nnewline"\r\n'
+                                  b'\r\nsecond.png,test,shared,\r\n')
+        report = audit(self.manifest, show_rows=True)
+        self.assertEqual(report["overlap_rows"]["cross_split_groups"], {"shared": {"train": [3], "test": [5]}})
+
     def test_multiframe_input_is_rejected(self):
         with Image.new("RGB", (3, 3), "red") as first, Image.new("RGB", (3, 3), "blue") as second:
             first.save(self.root / "animated.gif", save_all=True, append_images=[second])

@@ -26,6 +26,26 @@ def pixel_digest(path):
             return digest.hexdigest()
 
 
+def manifest_rows(file, *, include_annotations):
+    reader = csv.reader(file, strict=True)
+    try:
+        header = next(reader, [])
+        if len(header) != len(set(header)):
+            raise ValueError("Manifest has duplicate column names.")
+        if not {"path", "split", "group"}.issubset(header):
+            raise ValueError("Manifest requires path, split and group columns.")
+        if include_annotations and "annotation" not in header:
+            raise ValueError("Annotation fingerprints require an annotation column.")
+        for fields in reader:
+            if not fields:
+                continue
+            if len(fields) != len(header):
+                raise ValueError(f"Manifest row {reader.line_num} has {len(fields)} fields, expected {len(header)}.")
+            yield reader.line_num, dict(zip(header, fields))
+    except csv.Error as error:
+        raise ValueError(f"Malformed manifest CSV at line {reader.line_num}: {error}") from error
+
+
 def audit(manifest, decoded_pixels=False, *, show_rows=False, fingerprint=False, include_annotations=False):
     if include_annotations and not fingerprint:
         raise ValueError("Annotation fingerprints require --fingerprint.")
@@ -39,32 +59,27 @@ def audit(manifest, decoded_pixels=False, *, show_rows=False, fingerprint=False,
     seen = set()
     assignments = []
     with manifest.open(encoding="utf-8", newline="") as file:
-        reader = csv.DictReader(file)
-        if not {"path", "split", "group"}.issubset(reader.fieldnames or ()):
-            raise ValueError("Manifest requires path, split and group columns.")
-        if include_annotations and "annotation" not in reader.fieldnames:
-            raise ValueError("Annotation fingerprints require an annotation column.")
-        for row in reader:
-            image_path, split, group = ((row[key] or "").strip() for key in ("path", "split", "group"))
+        for line, row in manifest_rows(file, include_annotations=include_annotations):
+            image_path, split, group = (row[key].strip() for key in ("path", "split", "group"))
             if split not in SPLITS or not group or not image_path:
-                raise ValueError(f"Invalid manifest row {reader.line_num}")
+                raise ValueError(f"Invalid manifest row {line}")
             path = (manifest.parent / image_path).resolve()
             if (path, split) in seen:
-                raise ValueError(f"Repeated path in split at row {reader.line_num}")
+                raise ValueError(f"Repeated path in split at row {line}")
             seen.add((path, split))
             with path.open("rb") as image:
                 digest = hashlib.file_digest(image, "sha256").hexdigest()
             if fingerprint:
                 assignment = (split, group, digest)
                 if include_annotations:
-                    annotation_path = (row["annotation"] or "").strip()
+                    annotation_path = row["annotation"].strip()
                     if not annotation_path:
-                        raise ValueError(f"Missing annotation path at row {reader.line_num}")
+                        raise ValueError(f"Missing annotation path at row {line}")
                     try:
                         with (manifest.parent / annotation_path).open("rb") as annotation:
                             assignment += (hashlib.file_digest(annotation, "sha256").hexdigest(),)
                     except OSError as error:
-                        raise ValueError(f"Cannot read annotation at row {reader.line_num}") from error
+                        raise ValueError(f"Cannot read annotation at row {line}") from error
                 assignments.append(assignment)
             counts[split] += 1
             keys = {"cross_split_groups": group, "cross_split_image_hashes": digest}
@@ -73,7 +88,7 @@ def audit(manifest, decoded_pixels=False, *, show_rows=False, fingerprint=False,
             for category, key in keys.items():
                 lines = indexes[category][key].setdefault(split, [])
                 if show_rows:
-                    lines.append(reader.line_num)
+                    lines.append(line)
     if not counts["train"] or not counts["test"]:
         raise ValueError("Both train and test must contain images.")
     report = {"rows_by_split": dict(counts)}

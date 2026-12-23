@@ -25,6 +25,8 @@ For a fresh experiment, assign acquisition group IDs before creating augmented c
 python audit_split.py image_manifest.csv
 ```
 
+Use unique column names and give each record one field per column, including empty fields for unused optional columns. Duplicate headers, rows with the wrong number of fields and CSV quoting errors return exit code 2 before any report is printed. Quoted commas and multiline fields are supported.
+
 The audit checks byte-identical images and the supplied group IDs. To also catch identical decoded images with different compression or metadata, enable the optional pixel check. The audit requires Python 3.11+; pixel checking also requires Pillow and can run independently of the historical TensorFlow training environment.
 
 ```bash
